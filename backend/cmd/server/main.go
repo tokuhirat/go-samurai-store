@@ -86,6 +86,7 @@ func main() {
 		authorized.Use(middleware.AuthMiddleware())
 		{
 			authorized.GET("/users/me", handler.GetUserMeHandler)
+			authorized.PUT("/users", handler.UpdateUserHandler)
 
 			authorized.POST("/orders/checkout", handler.CreateCheckoutSessionHandler)
 		}
