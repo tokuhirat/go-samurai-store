@@ -70,6 +70,8 @@ func main() {
 
 		api.POST("/users", handler.RegisterUserHandler)
 
+		api.POST("/inquiries", handler.CreateInquiryHandler)
+
 		auth := api.Group("/auth")
 		{
 			auth.POST("/login", handler.LoginHandler)
@@ -93,6 +95,7 @@ func main() {
 			admin.POST("/products", handler.AdminCreateProductHandler)
 			admin.PUT("/products/:id", handler.AdminUpdateProductHandler)
 			admin.DELETE("/products/:id", handler.AdminDeleteProductHandler)
+			admin.GET("/inquiries", handler.ListInquiriesHandler)
 		}
 	}
 
