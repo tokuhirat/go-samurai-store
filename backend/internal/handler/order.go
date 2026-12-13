@@ -7,8 +7,10 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stripe/stripe-go/v83"
@@ -41,6 +43,35 @@ type productForOrder struct {
 	Name  string
 	Price int
 	Stock int
+}
+
+// 注文明細の構造体
+type OrderItem struct {
+	ProductName string `json:"productName"`
+	Quantity    int    `json:"quantity"`
+	UnitPrice   int    `json:"unitPrice"`
+}
+
+// 注文情報レスポンスの構造体
+type OrderData struct {
+	ID            int         `json:"id"`
+	TotalPrice    int         `json:"totalPrice"`
+	Status        string      `json:"status"`        // ENUMはstringとして扱う
+	PaymentStatus string      `json:"paymentStatus"` // ENUMはstringとして扱う
+	CreatedAt     time.Time   `json:"createdAt"`
+	Items         []OrderItem `json:"items"` // 注文明細のスライス
+}
+
+// 注文と注文明細の結合レコードの構造体
+type orderJoinRecord struct {
+	ID            int
+	TotalPrice    int
+	Status        string
+	PaymentStatus string
+	CreatedAt     time.Time
+	ProductName   string
+	Quantity      int
+	UnitPrice     int
 }
 
 // 注文ステータス（ordersテーブルのENUMに対応）
@@ -451,4 +482,103 @@ func StripeWebhookHandler(c *gin.Context) {
 
 	// Stripe Webhookイベントを正常に受信したことをStripe側に伝える
 	c.Status(http.StatusOK)
+}
+
+// 注文履歴を取得する関数
+func GetOrdersHandler(c *gin.Context) {
+	// HTTPリクエストのコンテキストからユーザー情報を取得する
+	userClaims, exists := c.Get("user")
+	if !exists {
+		log.Println("GetOrdersHandler: ユーザー情報がコンテキストにありません")
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "認証が必要です"})
+		return
+	}
+	claims, ok := userClaims.(*JWTCustomClaims) // auth.goファイルで定義した型
+	if !ok {
+		log.Println("GetOrdersHandler: ユーザー情報の型アサーションに失敗しました")
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "サーバーエラーが発生しました"})
+		return
+	}
+	userID := claims.UserID
+
+	// データベースから注文データを取得する
+	// ordersテーブルとorder_itemsテーブルを結合し、ユーザーIDで絞り込み、作成日時・注文明細ID順で並べ替える
+	db := database.GetDB()
+	query := `
+		SELECT
+			o.id, o.total_price, o.status, o.payment_status, o.created_at,
+			oi.product_name, oi.quantity, oi.unit_price
+		FROM orders AS o
+		JOIN order_items AS oi ON o.id = oi.order_id
+		WHERE o.user_id = ?
+		ORDER BY o.created_at DESC, oi.id ASC
+	`
+	rows, err := db.Query(query, userID)
+	if err != nil {
+		log.Printf("注文履歴取得エラー (UserID=%d): %v", userID, err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "サーバーエラーが発生しました"})
+		return
+	}
+	defer rows.Close()
+
+	// 注文データを格納するマップ
+	ordersMap := make(map[int]*OrderData)
+	// スキャン結果を一時的に格納する変数
+	var record orderJoinRecord
+
+	// SQL文の実行結果をスキャンする
+	for rows.Next() {
+		err := rows.Scan(
+			&record.ID, &record.TotalPrice, &record.Status, &record.PaymentStatus, &record.CreatedAt,
+			&record.ProductName, &record.Quantity, &record.UnitPrice,
+		)
+		if err != nil {
+			log.Printf("注文履歴スキャンエラー (UserID=%d): %v", userID, err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "サーバーエラーが発生しました"})
+			return
+		}
+
+		// マップを使って注文IDをキーにデータをまとめる（キー: order.id, 値: OrderData構造体へのポインタ）
+		orderData, exists := ordersMap[record.ID]
+		if !exists {
+			// マップにこの注文IDがまだなければ、新しくOrderData構造体へのポインタを作成して追加する
+			orderData = &OrderData{
+				ID:            record.ID,
+				TotalPrice:    record.TotalPrice,
+				Status:        record.Status,
+				PaymentStatus: record.PaymentStatus,
+				CreatedAt:     record.CreatedAt,
+				Items:         []OrderItem{}, // 空のスライスで初期化する
+			}
+			ordersMap[record.ID] = orderData
+		}
+
+		// 現在のレコードの注文明細（OrderItem構造体）を作成する
+		item := OrderItem{
+			ProductName: record.ProductName,
+			Quantity:    record.Quantity,
+			UnitPrice:   record.UnitPrice,
+		}
+		// Itemsフィールドに注文明細を追加する
+		orderData.Items = append(orderData.Items, item)
+	}
+	if err = rows.Err(); err != nil {
+		log.Printf("注文履歴行エラー (UserID=%d): %v", userID, err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "サーバーエラーが発生しました"})
+		return
+	}
+
+	// マップから最終的なレスポンス用のスライスを作成する
+	orders := make([]OrderData, 0, len(ordersMap))
+	for _, order := range ordersMap {
+		orders = append(orders, *order) // ポインタの中身をスライスに追加する
+	}
+
+	// 作成日時が新しい順で並べ替える
+	sort.Slice(orders, func(i, j int) bool {
+		return orders[i].CreatedAt.After(orders[j].CreatedAt)
+	})
+
+	// JSONとしてレスポンスを返す
+	c.JSON(http.StatusOK, gin.H{"orders": orders})
 }
