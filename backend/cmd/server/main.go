@@ -94,6 +94,11 @@ func main() {
 			authorized.GET("/orders", handler.GetOrdersHandler)
 
 			authorized.POST("/products/:id/reviews", handler.CreateReviewHandler)
+
+			authorized.GET("/favorites", handler.ListFavoritesHandler)
+			authorized.POST("/favorites", handler.AddFavoriteHandler)
+			authorized.GET("/favorites/:productId", handler.GetFavoriteStatusHandler)
+			authorized.DELETE("/favorites/:productId", handler.RemoveFavoriteHandler)
 		}
 
 		// 管理者権限が必要なルートグループ
