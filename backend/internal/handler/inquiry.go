@@ -74,6 +74,7 @@ func ListInquiriesHandler(c *gin.Context) {
 			message,
 			created_at
 		FROM inquiries
+		ORDER BY created_at DESC
 	`)
 
 	if err != nil {
